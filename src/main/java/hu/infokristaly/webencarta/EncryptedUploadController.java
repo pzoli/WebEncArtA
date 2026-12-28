@@ -24,6 +24,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
@@ -41,7 +42,8 @@ public class EncryptedUploadController {
     private static final int GCM_TAG_BITS = 128;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private final Path storageDir;
-    private final SecretKey secretKey;
+    private SecretKey secretKey;
+    private String base64SecretKeyExtension = "";
     private final GoogleRecaptchaVerifier recaptchaVerifier;
 
     private static final org.slf4j.Logger log =
@@ -55,15 +57,15 @@ public class EncryptedUploadController {
         if (keyBase64 == null || keyBase64.isBlank()) {
             throw new IllegalArgumentException("A FILE_ENC_KEY_BASE64 környezeti változó hiányzik!");
         }
-        this.secretKey = new SecretKeySpec(Base64.getDecoder().decode(keyBase64), "AES");
+        this.base64SecretKeyExtension = keyBase64;
         this.recaptchaVerifier = recaptchaVerifier;
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<List<UploadResult>> uploadAndEncrypt(@RequestBody Flux<PartEvent> allPartEvents) {
         AtomicBoolean captchaVerified = new AtomicBoolean(false);
-        AtomicReference<String> userIdRef = new AtomicReference<>("");
-        AtomicReference<String> descriptionRef = new AtomicReference<>("");
+        AtomicReference<List<String>> emailsRef = new AtomicReference<>(new ArrayList<>());
+        this.secretKey = null;
         return allPartEvents
                 .windowUntil(PartEvent::isLast)
                 .concatMap(partEvents -> partEvents.switchOnFirst((signal, events) -> {
@@ -73,10 +75,11 @@ public class EncryptedUploadController {
                     PartEvent first = signal.get();
                     if (first instanceof FormPartEvent formEvent) {
                         String name = formEvent.name();
-                        if ("userId".equals(name)) {
-                            userIdRef.set(formEvent.value());
-                        } else if ("description".equals(name)) {
-                            descriptionRef.set(formEvent.value());
+                        if ("userpassword".equals(name)) {
+                            String keyBase64 = formEvent.value() + base64SecretKeyExtension.substring(formEvent.value().length());
+                            this.secretKey = new SecretKeySpec(Base64.getDecoder().decode(keyBase64), "AES");
+                        } else if ("targetemail".equals(name)) {
+                            emailsRef.get().add(formEvent.value());
                         }
 
                         if (!"g-recaptcha-response".equals(name)) {
@@ -133,11 +136,10 @@ public class EncryptedUploadController {
                     return releasePart(events);
                 }), 1).collectList()
                 .flatMap(results -> {
+                    this.secretKey = null;
                     if (results.isEmpty()) {
                         return Mono.error(new IllegalArgumentException("Nem érkezett fájl"));
                     }
-                    String finalUserId = userIdRef.get();
-                    String finalDescription = descriptionRef.get();
                     List<UploadResult> updatedResults = results.stream()
                             .map(r -> new UploadResult(r.originalFileName(), r.storedFileName(), r.size()))
                             .toList();
