@@ -12,3 +12,6 @@ export FILE_ENC_KEY_BASE64
 # Google reCAPTCHA secret key for check upload user is a human
 export RECAPTCHA_SECRET
 ```
+
+Upload metadata is stored in a persistent SQLite database at `./webencarta.db`.
+The database schema is created and updated automatically by JPA.

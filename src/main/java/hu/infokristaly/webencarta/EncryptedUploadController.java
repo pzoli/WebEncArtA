@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -45,13 +46,15 @@ public class EncryptedUploadController {
     private SecretKey secretKey;
     private String base64SecretKeyExtension = "";
     private final GoogleRecaptchaVerifier recaptchaVerifier;
+    private final UploadedFileRepository uploadedFileRepository;
 
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(EncryptedUploadController.class);
 
     public EncryptedUploadController(
             @Value("${FILE_ENC_KEY_BASE64}") String keyBase64,
-            GoogleRecaptchaVerifier recaptchaVerifier
+            GoogleRecaptchaVerifier recaptchaVerifier,
+            UploadedFileRepository uploadedFileRepository
     ) {
         this.storageDir = Path.of("/var/app/encrypted-uploads").toAbsolutePath().normalize();
         if (keyBase64 == null || keyBase64.isBlank()) {
@@ -59,14 +62,18 @@ public class EncryptedUploadController {
         }
         this.base64SecretKeyExtension = keyBase64;
         this.recaptchaVerifier = recaptchaVerifier;
+        this.uploadedFileRepository = uploadedFileRepository;
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public Mono<List<UploadResult>> uploadAndEncrypt(@RequestBody Flux<PartEvent> allPartEvents) {
+    public Mono<List<UploadResult>> uploadAndEncrypt(
+            @RequestBody Flux<PartEvent> allPartEvents,
+            ServerWebExchange exchange
+    ) {
         AtomicBoolean captchaVerified = new AtomicBoolean(false);
         AtomicReference<List<String>> emailsRef = new AtomicReference<>(new ArrayList<>());
         this.secretKey = null;
-        return allPartEvents
+        return exchange.getSession().flatMap(session -> allPartEvents
                 .windowUntil(PartEvent::isLast)
                 .concatMap(partEvents -> partEvents.switchOnFirst((signal, events) -> {
                     if (!signal.hasValue()) {
@@ -127,6 +134,13 @@ public class EncryptedUploadController {
 
                         // 2. Titkosítás és lemezre írás már sima byte[] chunkokkal
                         return encryptAndSaveStream(chunks, targetFile)
+                                .then(Mono.fromCallable(() -> uploadedFileRepository.save(new UploadedFile(
+                                                session.getId(),
+                                                originalFileName,
+                                                storedFileName,
+                                                totalBytes.get()
+                                        )))
+                                        .subscribeOn(Schedulers.boundedElastic()))
                                 .then(Mono.fromSupplier(() -> new UploadResult(
                                         originalFileName,
                                         storedFileName,
@@ -144,7 +158,7 @@ public class EncryptedUploadController {
                             .map(r -> new UploadResult(r.originalFileName(), r.storedFileName(), r.size()))
                             .toList();
                     return Mono.just(updatedResults);
-                });
+                }));
     }
 
     private Mono<UploadResult> releasePart(Flux<PartEvent> events) {
