@@ -1,0 +1,14 @@
+# WebEncArtA
+
+This is a SpringBoot server for on-the-fly AES256 encryption.
+
+## Setup
+
+Please set following environment variables
+```
+# 32 byte length encryption key extension for add extension to user short passwords
+export FILE_ENC_KEY_BASE64
+
+# Google reCAPTCHA secret key for check upload user is a human
+export RECAPTCHA_SECRET
+```
