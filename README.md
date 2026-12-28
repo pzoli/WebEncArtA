@@ -15,3 +15,7 @@ export RECAPTCHA_SECRET
 
 Upload metadata is stored in a persistent SQLite database at `./webencarta.db`.
 The database schema is created and updated automatically by JPA.
+
+If an upload uses a `userpassword`, provide the same value when downloading:
+send it in the `X-User-Password` request header, or as the `userpassword` query
+parameter when downloading directly in a browser.

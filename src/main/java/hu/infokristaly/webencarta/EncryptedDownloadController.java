@@ -9,6 +9,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -17,13 +19,11 @@ import reactor.core.scheduler.Schedulers;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Base64;
 
 @RestController
 public class EncryptedDownloadController {
@@ -33,42 +33,55 @@ public class EncryptedDownloadController {
     private static final int CHUNK_SIZE = 64 * 1024; // 64 KB-os blokkok
 
     private final Path storageDir;
-    private final SecretKey secretKey;
+    private final String base64SecretKey;
+    private final UploadedFileRepository uploadedFileRepository;
 
-    public EncryptedDownloadController(@Value("${FILE_ENC_KEY_BASE64}") String keyBase64) {
+    public EncryptedDownloadController(
+            @Value("${FILE_ENC_KEY_BASE64}") String keyBase64,
+            UploadedFileRepository uploadedFileRepository
+    ) {
         this.storageDir = Path.of("/var/app/encrypted-uploads").toAbsolutePath().normalize();
         if (keyBase64 == null || keyBase64.isBlank()) {
             throw new IllegalArgumentException("A FILE_ENC_KEY_BASE64 környezeti változó hiányzik!");
         }
-        this.secretKey = new SecretKeySpec(Base64.getDecoder().decode(keyBase64), "AES");
+        this.base64SecretKey = keyBase64;
+        this.uploadedFileRepository = uploadedFileRepository;
     }
 
     @GetMapping("/download/{fileName}")
-    public Mono<ResponseEntity<Flux<DataBuffer>>> downloadDecrypted(@PathVariable String fileName) {
+    public Mono<ResponseEntity<Flux<DataBuffer>>> downloadDecrypted(
+            @PathVariable String fileName,
+            @RequestHeader(name = "X-User-Password", required = false) String passwordHeader,
+            @RequestParam(name = "userpassword", required = false) String passwordParameter
+    ) {
         // Path traversal védelem: ne lehessen ../ útvonalakkal kilépni a mappából
         Path targetFile = storageDir.resolve(fileName).normalize();
         if (!targetFile.startsWith(storageDir) || !Files.isRegularFile(targetFile)) {
             return Mono.just(ResponseEntity.notFound().build());
         }
 
-        // Példa: a fájlnévből levágjuk a .enc kiterjesztést a letöltéshez
-        String downloadName = fileName.endsWith(".enc")
-                ? fileName.substring(0, fileName.length() - 4)
-                : fileName;
+        String userPassword = passwordHeader != null
+                ? passwordHeader
+                : passwordParameter != null ? passwordParameter : "";
+        SecretKey secretKey = EncryptionKeyFactory.fromPassword(base64SecretKey, userPassword);
 
-        ContentDisposition contentDisposition = ContentDisposition.attachment()
-                .filename(downloadName, StandardCharsets.UTF_8)
-                .build();
-
-        Flux<DataBuffer> decryptedStream = createDecryptedStream(targetFile);
-
-        return Mono.just(ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .body(decryptedStream));
+        return Mono.fromCallable(() -> uploadedFileRepository.findByEncryptedFileName(fileName))
+                .subscribeOn(Schedulers.boundedElastic())
+                .map(uploadedFile -> uploadedFile
+                        .<ResponseEntity<Flux<DataBuffer>>>map(metadata -> {
+                            ContentDisposition contentDisposition = ContentDisposition.attachment()
+                                    .filename(metadata.getOriginalFileName(), StandardCharsets.UTF_8)
+                                    .build();
+                            Flux<DataBuffer> decryptedStream = createDecryptedStream(targetFile, secretKey);
+                            return ResponseEntity.ok()
+                                    .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
+                                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                                    .body(decryptedStream);
+                        })
+                        .orElseGet(() -> ResponseEntity.notFound().build()));
     }
 
-    private Flux<DataBuffer> createDecryptedStream(Path targetFile) {
+    private Flux<DataBuffer> createDecryptedStream(Path targetFile, SecretKey secretKey) {
         return Flux.using(
                 // 1. Erőforrás megnyitása, IV beolvasása és Cipher inicializálása
                 () -> {

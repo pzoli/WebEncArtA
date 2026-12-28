@@ -7,6 +7,8 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+import java.time.LocalDateTime;
+
 @Entity
 @Table(name = "uploaded_file")
 public class UploadedFile {
@@ -27,14 +29,26 @@ public class UploadedFile {
     @Column(nullable = false)
     private long fileSize;
 
+    @Column(length = 64)
+    private String clientIp;
+
+    private LocalDateTime uploadedAt = LocalDateTime.now();
+
     protected UploadedFile() {
     }
 
-    public UploadedFile(String clientSessionId, String originalFileName, String encryptedFileName, long fileSize) {
+    public UploadedFile(
+            String clientSessionId,
+            String originalFileName,
+            String encryptedFileName,
+            long fileSize,
+            String clientIp
+    ) {
         this.clientSessionId = clientSessionId;
         this.originalFileName = originalFileName;
         this.encryptedFileName = encryptedFileName;
         this.fileSize = fileSize;
+        this.clientIp = clientIp;
     }
 
     public Long getId() {
@@ -55,5 +69,13 @@ public class UploadedFile {
 
     public long getFileSize() {
         return fileSize;
+    }
+
+    public String getClientIp() {
+        return clientIp;
+    }
+
+    public LocalDateTime getUploadedAt() {
+        return uploadedAt;
     }
 }
